@@ -1,0 +1,29 @@
+{
+    "base_url": "https://csg-laika-content.b-cdn.net/v1",
+    "files": [
+        {
+            "path": "asset/component/camera/model/ar0234.2026100701.usdc",
+            "sha256": "fb3c769bf46c9d4dc5a423bad53d8ce549b13a19c89c9b1821b8e862a4d20e19"
+        },
+        {
+            "path": "asset/component/lidar/metadata/1024_20_os1_128r7_default.2026100701.json",
+            "sha256": "846e2e0241dd54241372be27c664e19a3e4e4b38c0bd7905ac68131639f73aa7"
+        },
+        {
+            "path": "asset/component/lidar/model/ouster_os1_rev7.2026100701.usdz",
+            "sha256": "5a7b327413f822e0d59bacb12fdbae7ed306c8880f0cff3f7f0b923c857c6ff6"
+        },
+        {
+            "path": "asset/vehicle/drone/airframe/octane_lipo.2026100701.json",
+            "sha256": "eea7292d5ccf6f5fa753f9e189d0f1fc6b49157c4cced9ac4c9408e59960cf57"
+        },
+        {
+            "path": "asset/vehicle/drone/model/octane.2026100701.usdz",
+            "sha256": "16abf6aca643c1ae4d94ce86bc1cfaff1d4e880863bdba4eed6f89b5bf0719be"
+        },
+        {
+            "path": "asset/environment/scenario_3/scene_0/e10mm.usdz",
+            "sha256": "bf4105e47a1eb6d1f3c65cdd7077a89193a8e78d00620bf749dccf6168f5dc76"
+        }
+    ]
+}

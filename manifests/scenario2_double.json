@@ -1,0 +1,45 @@
+{
+    "settings": {
+        "raycast_backend": "bvh",
+        "viewer_enabled": true,
+        "exposure_ev100": 1
+    },
+    "assemblies": [
+        {
+            "assembly_path": "asset/environment/scenario_3/scene_0/e10mm.usdz",
+            "origin": [
+                0.0,
+                0.0,
+                -0.0
+            ]
+        }
+    ],
+    "vehicles": [
+        {
+            "type": "drone",
+            "origin": [
+                10.0,
+                0.25,
+                -5.0
+            ],
+            "name": "drone_a",
+            "mass_kg": 5.3,
+            "drone_settings": {
+                "gps_rtk_fixed": true
+            }
+        },
+        {
+            "type": "drone",
+            "origin": [
+                10.0,
+                0.25,
+                -5.0
+            ],
+            "name": "drone_b",
+            "mass_kg": 5.3,
+            "drone_settings": {
+                "gps_rtk_fixed": true
+            }
+        }
+    ]
+}

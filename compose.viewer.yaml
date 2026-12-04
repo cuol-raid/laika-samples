@@ -1,0 +1,46 @@
+# The viewer window, on top of compose.yaml:
+#
+#   docker compose -f compose.yaml -f compose.viewer.yaml --profile dri up
+#
+# laika-sitl adds this file for `run --viewer`. The manifest must also set
+# "viewer_enabled": true; this file only gives the sim a display to open the
+# window on.
+#
+# The window is an X11 one, on Wayland desktops through XWayland. The sim
+# shares the host's network, so it reaches the X server's abstract socket
+# whatever your user id; /tmp/.X11-unix is mounted as well, for servers that
+# only listen there. X shared memory works through compose.yaml's `ipc: host`.
+#
+# Variables:
+#   DISPLAY      the X display to open the window on (required)
+#   LAIKA_XAUTH  an X cookie file the sim (uid 1000) can read. laika-sitl
+#                writes one; by hand, somewhere only you can reach:
+#                  mkdir -p -m 700 "$XDG_RUNTIME_DIR/laika-sitl"
+#                  xauth nlist "$DISPLAY" | sed 's/^..../ffff/' \
+#                    | xauth -f "$XDG_RUNTIME_DIR/laika-sitl/xauth" nmerge -
+#                  chmod 644 "$XDG_RUNTIME_DIR/laika-sitl/xauth"
+#                Leave it unset if your X server needs no cookie.
+
+x-viewer: &viewer
+  environment:
+    DISPLAY: ${DISPLAY:?the viewer needs DISPLAY, the X display to open its window on}
+    XAUTHORITY: /tmp/.laika.xauth
+  volumes:
+    - type: bind
+      source: /tmp/.X11-unix
+      target: /tmp/.X11-unix
+      read_only: true
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${LAIKA_XAUTH:-/dev/null}
+      target: /tmp/.laika.xauth
+      read_only: true
+      bind: {create_host_path: false}
+
+services:
+  sim-cpu:
+    <<: *viewer
+  sim-dri:
+    <<: *viewer
+  sim-nvidia:
+    <<: *viewer

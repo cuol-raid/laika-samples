@@ -1,0 +1,148 @@
+# laika + PX4 SITL from the published images.
+#
+# Most people want the laika-sitl script beside this file, which picks the GPU
+# profile, checks the inputs and fills in the variables below. To use compose
+# directly instead, choose exactly one of the sim profiles:
+#
+#   cpu     no GPU (software Vulkan; fine for lidar, slow for cameras)
+#   dri     AMD or Intel GPU through /dev/dri
+#   nvidia  NVIDIA GPU (needs nvidia-container-toolkit on the host)
+#
+# and optionally `ros` for the ROS 2 side, e.g.
+#
+#   LAIKA_MANIFEST=$PWD/my_scene.json RENDER_GID=$(stat -c %g /dev/dri/renderD128) \
+#     docker compose --profile dri up
+#
+# For the viewer window, add `-f compose.yaml -f compose.viewer.yaml` (see that
+# file).
+#
+# Variables (all paths absolute, or relative to this file):
+#   LAIKA_MANIFEST     the manifest to fly                   (./manifest.json)
+#   LAIKA_ASSETS_DIR   assets; manifest paths resolve here   (./assets)
+#   LAIKA_LICENSE_DIR  client.crt, client.key, root.crt      (./license)
+#   PX4_REALTIME       1 = real time, 0 = as fast as it goes (1)
+#   LAIKA_SIM_ARGS     extra laika_runner flags; the ros profile needs --telemetry
+#   RENDER_GID         group owning /dev/dri/renderD*, dri profile only (44)
+#   ROS_DOMAIN_ID      DDS domain for PX4 and the ROS services (0)
+#   LAIKA_UID, LAIKA_GID  the user the ROS services run as; must be the one
+#                         running ROS 2 on the host (1000:1000)
+#   LAIKA_REGISTRY, LAIKA_TAG   where the images come from
+#
+# Every service uses the host's network: QGroundControl on the host hears PX4
+# on UDP 14550, PX4 finds the XRCE-DDS agent on 127.0.0.1:8888, and ROS 2 on
+# the host sees the whole graph. Linux hosts only.
+
+x-sim: &sim
+  image: ${LAIKA_REGISTRY:-ctr.cfg0-laika.raid.on.pup.net.uk/laika}/runner:${LAIKA_TAG:-0.0.1}
+  # One name whichever profile runs, so `docker exec laika-sim ...` always works.
+  container_name: laika-sim
+  network_mode: host
+  ipc: host
+  entrypoint: ["/opt/laika/share/laika/scripts/run_sitl.sh"]
+  stop_grace_period: 30s
+  environment:
+    # Every PX4 instance as a daemon: there is no pxh shell to type into.
+    SITL_HEADLESS: "1"
+    PX4_REALTIME: ${PX4_REALTIME:-1}
+    MANIFEST: /manifest.json
+    # Where laika_runner resolves the manifest's relative paths (drone and
+    # lidar models, airframes, scenes) before falling back to the image.
+    LAIKA_ASSET_CACHE_DIR: /assets
+    LAIKA_SIM_ARGS: ${LAIKA_SIM_ARGS:-}
+    # PX4 hands it to its uXRCE-DDS client as the DDS domain.
+    ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
+  volumes:
+    # create_host_path: false makes a wrong path an error, rather than Docker
+    # quietly creating an empty directory in its place.
+    - type: bind
+      source: ${LAIKA_MANIFEST:-./manifest.json}
+      target: /manifest.json
+      read_only: true
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${LAIKA_ASSETS_DIR:-./assets}
+      target: /assets
+      read_only: true
+      bind: {create_host_path: false}
+    # The license directory is a named volume, so the license client can keep
+    # its license.cache there (which is what lets a restart run with the
+    # license server out of reach) whatever your own user id is. The
+    # credentials go over it read-only, one file at a time.
+    - type: volume
+      source: laika-license
+      target: /opt/laika/etc/laika/license
+    - type: bind
+      source: ${LAIKA_LICENSE_DIR:-./license}/client.crt
+      target: /opt/laika/etc/laika/license/client.crt
+      read_only: true
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${LAIKA_LICENSE_DIR:-./license}/client.key
+      target: /opt/laika/etc/laika/license/client.key
+      read_only: true
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${LAIKA_LICENSE_DIR:-./license}/root.crt
+      target: /opt/laika/etc/laika/license/root.crt
+      read_only: true
+      bind: {create_host_path: false}
+
+x-ros: &ros
+  profiles: [ros]
+  network_mode: host
+  # Fast DDS uses shared memory between participants on one host; sharing the
+  # host's IPC and PID namespaces keeps that working across containers.
+  ipc: host
+  pid: host
+  # As you rather than root. A Fast DDS reader opens the writer's /dev/shm
+  # segment read-write, and those are created 0644, so a root container's
+  # data never reaches ROS 2 running as you on the host: its topics are
+  # listed, but echo stays empty.
+  user: "${LAIKA_UID:-1000}:${LAIKA_GID:-1000}"
+  environment:
+    ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
+    # ros2 launch logs under $HOME/.ros, and the image's HOME is root's.
+    HOME: /tmp
+
+services:
+  sim-cpu:
+    <<: *sim
+    profiles: [cpu]
+
+  sim-dri:
+    <<: *sim
+    profiles: [dri]
+    devices: ["/dev/dri:/dev/dri"]
+    # The sim runs as a non-root user, so it needs the group that owns the
+    # render node. `video` is the image's own; RENDER_GID is the host's render
+    # group (laika-sitl reads it off /dev/dri/renderD*).
+    group_add: ["video", "${RENDER_GID:-44}"]
+
+  sim-nvidia:
+    <<: *sim
+    profiles: [nvidia]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              # display: what the viewer window needs to present on X11.
+              capabilities: [gpu, graphics, compute, utility, display]
+
+  # PX4's uORB topics onto the ROS 2 graph, under each drone's namespace.
+  xrce-agent:
+    <<: *ros
+    image: ${LAIKA_REGISTRY:-ctr.cfg0-laika.raid.on.pup.net.uk/laika}/xrce-agent:${LAIKA_TAG:-0.0.1}
+    command: ["udp4", "-p", "8888"]
+
+  # The sim's lidar, IMU, GPS, ground truth, cameras and /clock as ROS 2
+  # topics. Needs the sim started with --telemetry. It waits for the sim and
+  # reconnects by itself, so it has no depends_on.
+  bridge:
+    <<: *ros
+    image: ${LAIKA_REGISTRY:-ctr.cfg0-laika.raid.on.pup.net.uk/laika}/ros:${LAIKA_TAG:-0.0.1}
+    command: ["ros2", "launch", "laika_ros_bridge", "bridge.launch.py"]
+
+volumes:
+  laika-license:

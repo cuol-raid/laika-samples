@@ -1,0 +1,503 @@
+#!/usr/bin/env bash
+#
+# laika-sitl: run the laika simulator with PX4 SITL from the published images.
+# See README.md beside this script, or `laika-sitl help`.
+
+set -euo pipefail
+
+BUNDLE_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+COMPOSE_FILE="$BUNDLE_DIR/compose.yaml"
+VIEWER_FILE="$BUNDLE_DIR/compose.viewer.yaml"
+ASSETS_JSON="$BUNDLE_DIR/assets.json"
+PROJECT=laika-sitl
+SIM_CONTAINER=laika-sim
+PX4_COMMANDER=/opt/laika/libexec/laika/px4/bin/px4-commander
+LICENSE_FILES=(client.crt client.key root.crt)
+# Spelled out: older Compose v2 releases do not take --profile '*'.
+ALL_PROFILES=(--profile cpu --profile dri --profile nvidia --profile ros)
+
+usage() {
+  cat <<EOF
+Usage:
+  laika-sitl run <manifest.json> [options]   start the sim and one PX4 per drone
+  laika-sitl fetch-assets [--assets DIR]     download the assets the sim needs
+  laika-sitl commander <args...>             PX4's commander, e.g. --instance 0 takeoff
+  laika-sitl logs [docker compose logs args] the run's output (default: follow)
+  laika-sitl pull [--ros]                    fetch newer images
+  laika-sitl down                            stop and remove the containers
+
+Options for run:
+  --gpu MODE        auto (default), none, amd, intel or nvidia
+  --assets DIR      assets directory; the manifest's relative paths resolve
+                    here (default ./assets, or \$LAIKA_ASSETS_DIR)
+  --license DIR     holds client.crt, client.key, root.crt
+                    (default ./license, or \$LAIKA_LICENSE_DIR)
+  --ros             also start the ROS 2 bridge and the XRCE-DDS agent
+  --viewer          show the viewer window on your X display (DISPLAY);
+                    the manifest must also set "viewer_enabled": true
+  --max-speed      run as fast as the machine allows instead of real time
+  --sim-args ARGS   extra laika_runner flags, as one string
+  -d, --detach      start in the background (see logs, down)
+  --dry-run         print the docker command instead of running it
+
+Environment: LAIKA_REGISTRY and LAIKA_TAG pick the images, ROS_DOMAIN_ID the
+DDS domain, LAIKA_ASSETS_BASE_URL a mirror for fetch-assets.
+EOF
+}
+
+say() { printf 'laika-sitl: %s\n' "$*" >&2; }
+warn() { printf 'laika-sitl: warning: %s\n' "$*" >&2; }
+die() {
+  printf 'laika-sitl: %s\n' "$*" >&2
+  exit 1
+}
+
+need() {
+  command -v "$1" >/dev/null 2>&1 || die "$1 is required${2:+ ($2)}"
+}
+
+need_docker() {
+  need docker "https://docs.docker.com/engine/install/"
+  docker compose version >/dev/null 2>&1 ||
+    die "the Docker Compose v2 plugin ('docker compose') is required:" \
+      "https://docs.docker.com/compose/install/linux/"
+}
+
+# --- assets.json -------------------------------------------------------------
+
+# assets_query base  -> the base URL
+# assets_query files -> "<sha256>\t<path>" per file
+assets_query() {
+  [[ -f "$ASSETS_JSON" ]] || die "assets.json is missing from $BUNDLE_DIR"
+  if command -v jq >/dev/null 2>&1; then
+    case "$1" in
+      base) jq -er .base_url "$ASSETS_JSON" ;;
+      files) jq -er '.files[] | "\(.sha256)\t\(.path)"' "$ASSETS_JSON" ;;
+    esac
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -I - "$1" "$ASSETS_JSON" <<'PY'
+import json, sys
+what, path = sys.argv[1], sys.argv[2]
+with open(path) as f:
+    manifest = json.load(f)
+if what == "base":
+    print(manifest["base_url"])
+else:
+    for entry in manifest["files"]:
+        print(entry["sha256"] + "\t" + entry["path"])
+PY
+  else
+    die "reading assets.json needs jq or python3"
+  fi
+}
+
+sha256_of() {
+  sha256sum "$1" | cut -d' ' -f1
+}
+
+cmd_fetch_assets() {
+  need curl
+  need sha256sum
+  local base files sha path dest tmp actual
+  local downloaded=0 cached=0
+  local progress=(-sS)
+  [[ -t 2 ]] && progress=(--progress-bar)
+
+  base="${LAIKA_ASSETS_BASE_URL:-$(assets_query base)}"
+  base="${base%/}"
+  files="$(assets_query files)"
+  mkdir -p "$assets_dir"
+
+  while IFS=$'\t' read -r sha path; do
+    [[ -n "$path" ]] || continue
+    case "/$path/" in
+      //* | */../*) die "assets.json names a path outside the assets directory: $path" ;;
+    esac
+    sha="${sha,,}"
+    dest="$assets_dir/$path"
+
+    if [[ -f "$dest" && "$(sha256_of "$dest")" == "$sha" ]]; then
+      cached=$((cached + 1))
+      continue
+    fi
+
+    say "downloading $path"
+    mkdir -p "$(dirname "$dest")"
+    tmp="$dest.part"
+    if ! curl -fL --retry 3 --retry-delay 2 "${progress[@]}" -o "$tmp" "$base/$path"; then
+      rm -f "$tmp"
+      die "could not download $base/$path"
+    fi
+    actual="$(sha256_of "$tmp")"
+    if [[ "$actual" != "$sha" ]]; then
+      rm -f "$tmp"
+      die "$path failed its checksum (expected $sha, got $actual)"
+    fi
+    mv -f "$tmp" "$dest"
+    downloaded=$((downloaded + 1))
+  done <<<"$files"
+
+  say "assets in $assets_dir: $downloaded downloaded, $cached already there"
+}
+
+# Warns, rather than fails: a manifest can bring every model itself.
+check_assets() {
+  local files path total=0 missing=0
+  files="$(assets_query files 2>/dev/null)" || return 0
+  while IFS=$'\t' read -r _ path; do
+    [[ -n "$path" ]] || continue
+    total=$((total + 1))
+    [[ -f "$assets_dir/$path" ]] || missing=$((missing + 1))
+  done <<<"$files"
+  if [[ "$missing" -gt 0 ]]; then
+    warn "$missing of the $total standard assets are not in $assets_dir;" \
+      "run 'laika-sitl fetch-assets' unless your manifest supplies its own"
+  fi
+}
+
+# --- checks ------------------------------------------------------------------
+
+check_license() {
+  local f missing=()
+  for f in "${LICENSE_FILES[@]}"; do
+    [[ -r "$license_dir/$f" ]] || missing+=("$f")
+  done
+  if [[ ${#missing[@]} -gt 0 ]]; then
+    die "license credentials not found in $license_dir (missing: ${missing[*]})." \
+      "Put the client.crt, client.key and root.crt you were issued there, or pass --license DIR."
+  fi
+
+  # The sim runs as uid 1000 inside the container and reads these through the
+  # mount with your file permissions.
+  if [[ "$(id -u)" != 1000 ]]; then
+    local mode
+    for f in "${LICENSE_FILES[@]}"; do
+      mode="$(stat -L -c %a "$license_dir/$f")"
+      if (((8#$mode & 4) == 0)); then
+        warn "$license_dir/$f is not world-readable, so the sim (uid 1000 in" \
+          "the container) cannot read it: chmod a+r $license_dir/$f"
+      fi
+    done
+  fi
+}
+
+check_manifest() {
+  if command -v jq >/dev/null 2>&1 && ! jq empty "$manifest" 2>/dev/null; then
+    die "$manifest is not valid JSON"
+  fi
+
+  # Host paths mean nothing inside the container; only the image's own and the
+  # mounted assets directory are visible there.
+  local abs
+  abs="$(grep -oE '"[A-Za-z_]*path"[[:space:]]*:[[:space:]]*"/[^"]*"' "$manifest" |
+    grep -vE ':[[:space:]]*"/(opt/laika|assets)/' || true)"
+  if [[ -n "$abs" ]]; then
+    warn "the manifest has absolute paths, which the container cannot see:"
+    printf '    %s\n' "$abs" >&2
+    warn "put those files under $assets_dir and make the paths relative to it"
+  fi
+
+  # The manifest opens the window and --viewer gives it a display; either one
+  # alone shows nothing.
+  local wants_viewer=0
+  if grep -qE '"viewer_enabled"[[:space:]]*:[[:space:]]*true' "$manifest"; then
+    wants_viewer=1
+  fi
+  if [[ "$viewer" == 1 && "$wants_viewer" == 0 ]]; then
+    warn "--viewer is set, but the manifest does not set \"viewer_enabled\": true," \
+      "so no window will open"
+  elif [[ "$viewer" == 0 && "$wants_viewer" == 1 ]]; then
+    warn "the manifest sets viewer_enabled: true, but without --viewer the sim" \
+      "has no display and runs headless; add --viewer to see it"
+  fi
+}
+
+# For --viewer: checks there is an X display, and sets xauth_file to a copy of
+# its cookie that the sim (uid 1000 in the container) can read, or to
+# /dev/null when there is no cookie to copy.
+prepare_viewer() {
+  [[ -n "${DISPLAY:-}" ]] ||
+    die "--viewer needs an X display, and DISPLAY is not set" \
+      "(on a Wayland desktop, XWayland provides one)"
+  [[ -d /tmp/.X11-unix ]] ||
+    die "--viewer: there is no /tmp/.X11-unix, so no X server to show the window on"
+
+  xauth_file=/dev/null
+  local hint
+  if [[ "$(id -u)" == 1000 ]]; then
+    hint="if the window does not open, run: xhost +SI:localuser:$(id -un)"
+  else
+    hint="if the window does not open, your X server has to let in uid 1000,"
+    hint+=" which 'xhost +local:' does for every local user"
+  fi
+  if ! command -v xauth >/dev/null 2>&1; then
+    warn "xauth is not installed, so the sim gets no copy of your X cookie; $hint"
+    return 0
+  fi
+  local cookies
+  cookies="$(xauth nlist "$DISPLAY" 2>/dev/null || true)"
+  if [[ -z "$cookies" ]]; then
+    warn "no X cookie for $DISPLAY; $hint"
+    return 0
+  fi
+
+  # Your own runtime directory where there is one, since a world-readable
+  # copy is the point: the directory is what keeps other users out of it.
+  local dir
+  if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+    dir="$XDG_RUNTIME_DIR/laika-sitl"
+  else
+    dir="/tmp/laika-sitl-$(id -u)"
+  fi
+  mkdir -p -m 0700 "$dir"
+  [[ -O "$dir" ]] || die "$dir belongs to someone else; remove it and try again"
+
+  # Family ffff (any host): the cookie is recorded for this machine's name,
+  # which the X library inside the container need not match.
+  xauth_file="$dir/xauth"
+  : >"$xauth_file"
+  printf '%s\n' "$cookies" | sed 's/^..../ffff/' | xauth -q -f "$xauth_file" nmerge -
+  chmod 0644 "$xauth_file"
+}
+
+first_render_node() {
+  local node
+  for node in /dev/dri/renderD*; do
+    if [[ -e "$node" ]]; then
+      echo "$node"
+      return 0
+    fi
+  done
+  return 1
+}
+
+docker_has_nvidia() {
+  docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q '"nvidia"'
+}
+
+# Sets profile (cpu, dri or nvidia), and RENDER_GID for dri.
+resolve_gpu() {
+  local node=""
+  case "$gpu" in
+    auto)
+      if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1 &&
+        docker_has_nvidia; then
+        profile=nvidia
+      elif node="$(first_render_node)"; then
+        profile=dri
+      else
+        profile=cpu
+      fi
+      ;;
+    none | cpu) profile=cpu ;;
+    amd | intel | dri)
+      profile=dri
+      node="$(first_render_node)" ||
+        die "--gpu $gpu: no /dev/dri/renderD* on this host (is the GPU driver loaded?)"
+      ;;
+    nvidia)
+      profile=nvidia
+      docker_has_nvidia ||
+        warn "Docker has no nvidia runtime; install nvidia-container-toolkit" \
+          "and run 'sudo nvidia-ctk runtime configure --runtime=docker'"
+      ;;
+    *) die "--gpu: expected auto, none, amd, intel or nvidia, got '$gpu'" ;;
+  esac
+
+  case "$profile" in
+    dri)
+      RENDER_GID="$(stat -c %g "$node")"
+      gpu_desc="AMD/Intel via $node (group $RENDER_GID)"
+      ;;
+    nvidia) gpu_desc="NVIDIA" ;;
+    cpu)
+      gpu_desc="none (software rendering)"
+      ;;
+  esac
+}
+
+# --- commands ----------------------------------------------------------------
+
+cmd_run() {
+  [[ -n "$manifest" ]] || die "run needs a manifest: laika-sitl run my_scene.json (see 'laika-sitl help')"
+  [[ -f "$manifest" && -r "$manifest" ]] || die "manifest not found or not readable: $manifest"
+  manifest="$(realpath "$manifest")"
+
+  check_manifest
+  [[ -d "$assets_dir" ]] ||
+    die "no assets directory at $assets_dir: run 'laika-sitl fetch-assets', or pass --assets DIR"
+  check_assets
+  check_license
+  need_docker
+  resolve_gpu
+
+  local sim_service="sim-$profile"
+  local sim_args="$extra_sim_args"
+  local profiles=(--profile "$profile")
+  local ros_env=()
+  if [[ "$ros" == 1 ]]; then
+    profiles+=(--profile ros)
+    [[ " $sim_args " == *" --telemetry "* ]] || sim_args="--telemetry${sim_args:+ $sim_args}"
+    # The ROS services run as you, so ROS 2 on this host gets their data and
+    # not just their topic names (see compose.yaml).
+    ros_env=("LAIKA_UID=$(id -u)" "LAIKA_GID=$(id -g)")
+  fi
+
+  local env_vars=(
+    "LAIKA_MANIFEST=$manifest"
+    "LAIKA_ASSETS_DIR=$assets_dir"
+    "LAIKA_LICENSE_DIR=$license_dir"
+    "PX4_REALTIME=$realtime"
+    "LAIKA_SIM_ARGS=$sim_args"
+    "${ros_env[@]}"
+  )
+  [[ "$profile" == dri ]] && env_vars+=("RENDER_GID=$RENDER_GID")
+
+  local compose_files=(-f "$COMPOSE_FILE")
+  if [[ "$viewer" == 1 ]]; then
+    prepare_viewer
+    compose_files+=(-f "$VIEWER_FILE")
+    env_vars+=("DISPLAY=$DISPLAY" "LAIKA_XAUTH=$xauth_file")
+  fi
+
+  local up=(up --remove-orphans)
+  if [[ "$detach" == 1 ]]; then
+    up+=(--detach)
+  else
+    # The sim going down takes the rest with it, and its status is ours.
+    up+=(--exit-code-from "$sim_service")
+  fi
+
+  say "manifest  $manifest"
+  say "assets    $assets_dir"
+  say "gpu       $gpu_desc"
+  say "speed     $([[ "$realtime" == 1 ]] && echo "real time" || echo "as fast as possible")"
+  [[ "$ros" == 1 ]] && say "ros 2     on, domain ${ROS_DOMAIN_ID:-0}"
+  [[ "$viewer" == 1 ]] && say "viewer    on, display $DISPLAY"
+  if [[ "$profile" == cpu ]]; then
+    say "(without a GPU, cameras render very slowly; lidar on the cpu backend is fine)"
+    if [[ "$viewer" == 1 ]]; then
+      warn "without a GPU the viewer window is drawn in software, which pulls" \
+        "the sim well below real time"
+    fi
+  fi
+
+  if [[ "$dry_run" == 1 ]]; then
+    printf '%q ' env "${env_vars[@]}" docker compose -p "$PROJECT" "${compose_files[@]}" \
+      "${profiles[@]}" "${up[@]}"
+    printf '\n'
+    return 0
+  fi
+
+  # A sim from an earlier run under another GPU profile still holds the name.
+  local state
+  state="$(docker inspect -f '{{.State.Status}}' "$SIM_CONTAINER" 2>/dev/null || true)"
+  case "$state" in
+    "") ;;
+    running) die "laika is already running; stop it first with 'laika-sitl down'" ;;
+    *) docker rm "$SIM_CONTAINER" >/dev/null ;;
+  esac
+
+  env "${env_vars[@]}" docker compose -p "$PROJECT" "${compose_files[@]}" \
+    "${profiles[@]}" "${up[@]}"
+}
+
+cmd_commander() {
+  need_docker
+  [[ "$(docker inspect -f '{{.State.Running}}' "$SIM_CONTAINER" 2>/dev/null)" == true ]] ||
+    die "laika is not running; start it with 'laika-sitl run <manifest.json>'"
+  exec docker exec "$SIM_CONTAINER" "$PX4_COMMANDER" "$@"
+}
+
+cmd_logs() {
+  need_docker
+  [[ $# -gt 0 ]] || set -- --follow --tail 200
+  exec docker compose -p "$PROJECT" -f "$COMPOSE_FILE" "${ALL_PROFILES[@]}" logs "$@"
+}
+
+cmd_pull() {
+  need_docker
+  # Every sim profile is the same image, so one of them pulls it.
+  local profiles=(--profile cpu)
+  [[ "$ros" == 1 ]] && profiles+=(--profile ros)
+  exec docker compose -p "$PROJECT" -f "$COMPOSE_FILE" "${profiles[@]}" pull
+}
+
+cmd_down() {
+  need_docker
+  # The license volume is kept, and with it the offline license cache.
+  exec docker compose -p "$PROJECT" -f "$COMPOSE_FILE" "${ALL_PROFILES[@]}" down --remove-orphans
+}
+
+# --- main --------------------------------------------------------------------
+
+[[ $# -gt 0 ]] || {
+  usage
+  exit 1
+}
+
+cmd="$1"
+shift
+case "$cmd" in
+  help | -h | --help)
+    usage
+    exit 0
+    ;;
+  commander) cmd_commander "$@" ;;
+  logs) cmd_logs "$@" ;;
+  run | fetch-assets | pull | down) ;;
+  *) die "unknown command '$cmd' (see 'laika-sitl help')" ;;
+esac
+
+gpu=auto
+assets_dir="${LAIKA_ASSETS_DIR:-./assets}"
+license_dir="${LAIKA_LICENSE_DIR:-./license}"
+ros=0
+viewer=0
+xauth_file=/dev/null
+realtime=1
+extra_sim_args=""
+detach=0
+dry_run=0
+manifest=""
+profile=""
+gpu_desc=""
+RENDER_GID=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --gpu) gpu="${2:?--gpu needs a value}" && shift 2 ;;
+    --gpu=*) gpu="${1#*=}" && shift ;;
+    --assets) assets_dir="${2:?--assets needs a directory}" && shift 2 ;;
+    --assets=*) assets_dir="${1#*=}" && shift ;;
+    --license) license_dir="${2:?--license needs a directory}" && shift 2 ;;
+    --license=*) license_dir="${1#*=}" && shift ;;
+    --sim-args) extra_sim_args="${2?--sim-args needs a value}" && shift 2 ;;
+    --sim-args=*) extra_sim_args="${1#*=}" && shift ;;
+    --ros) ros=1 && shift ;;
+    --viewer) viewer=1 && shift ;;
+    --max-speed) realtime=0 && shift ;;
+    -d | --detach) detach=1 && shift ;;
+    --dry-run) dry_run=1 && shift ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    -*) die "unknown option '$1' (see 'laika-sitl help')" ;;
+    *)
+      [[ "$cmd" == run && -z "$manifest" ]] || die "unexpected argument '$1'"
+      manifest="$1"
+      shift
+      ;;
+  esac
+done
+
+assets_dir="$(realpath -m "$assets_dir")"
+license_dir="$(realpath -m "$license_dir")"
+
+case "$cmd" in
+  run) cmd_run ;;
+  fetch-assets) cmd_fetch_assets ;;
+  pull) cmd_pull ;;
+  down) cmd_down ;;
+esac
