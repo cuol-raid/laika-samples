@@ -51,3 +51,42 @@ e.g. to run the scenario 2 sample with two drones, a ROS2 Humble bridge and a vi
 ```shell
 ./laika-sitl run examples/scenario2_double.json --ros --viewer
 ```
+
+## ROS Integration
+
+When running the simulator, the `--ros` flag can be added:
+
+```shell
+./laika-sitl run examples/scenario2_single.json--ros
+```
+
+This will start a ROS node publishing data from the simulated drones as well as a MicroXRCE-DDS agent node connected to each drone's simulated PX4 flight controller.
+
+> Please note that this currently uses ROS2 Humble.
+
+The ROS domain ID can be set as normal using the environment variable `ROS_DOMAIN_ID`.
+
+Each drone will publish namespaced topics to the given domain ID. Each drone's namespace is its manifest name with `-` replaced by `_`, so
+`drone-one` publishes under `/drone_one`.
+
+The following topics are currently published:
+
+
+| Topic | Type |
+|---|---|
+| `/clock` | `rosgraph_msgs/Clock` |
+| `/<ns>/ouster/points` | `sensor_msgs/PointCloud2` (best effort) |
+| `/<ns>/ouster/imu` | `sensor_msgs/Imu` |
+| `/<ns>/ouster/metadata` | `std_msgs/String`, latched |
+| `/<ns>/ground_truth/odom` | `nav_msgs/Odometry` |
+| `/<ns>/gps/fix`, `/<ns>/gps/vel` | `sensor_msgs/NavSatFix`, `geometry_msgs/TwistWithCovarianceStamped` |
+| `/<ns>/camera_front/image_raw`, `/<ns>/camera_up/image_raw` | `sensor_msgs/Image`, rendered only while subscribed to (best effort) |
+| `/<ns>/camera_*/camera_info` | `sensor_msgs/CameraInfo`, latched |
+| `/<ns>/fmu/out/...`, `/<ns>/fmu/in/...` | `px4_msgs`, PX4's own topics |
+
+##### Notes
+
+- **Sim time.** Every timestamp is in simulation time, so run subscribers
+  with `use_sim_time:=true`.
+- **Best-effort QoS.** Point clouds and images are best effort, so set RViz
+  displays to Best Effort.
