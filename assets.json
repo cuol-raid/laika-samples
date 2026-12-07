@@ -24,6 +24,10 @@
         {
             "path": "asset/environment/scenario_3/scene_0/e10mm.usdz",
             "sha256": "bf4105e47a1eb6d1f3c65cdd7077a89193a8e78d00620bf749dccf6168f5dc76"
+        },
+        {
+            "path": "asset/environment/conifer_forest/scene/conifer_forest_300m_day_roadside_dense_e10mm.scene.2026120701.usdz",
+            "sha256": "5fc03b04237fe4ff6d3170fe755b28396c51f5c11ebb7b88082b9eecdc5d769b"
         }
     ]
 }
