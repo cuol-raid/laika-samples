@@ -8,11 +8,12 @@ laika simulates drones, their lidar, cameras, IMU and GPS. This package runs it 
 Users of the software will be emailed credentials and license keys.
 
 
-To setup the software: (assuming a Linux or WSL environment)
+To setup the software: (on Linux, or on Windows under WSL 2)
 
-1. Ensure [Docker Engine](https://docs.docker.com/engine/install/) is installed.
+1. Ensure Docker is installed.
 
-    If using an NVIDIA GPU, please additionally install `nvidia-container-toolkit` and then run `sudo nvidia-ctk runtime configure --runtime=docker`.
+    - **Linux:** [Docker Engine](https://docs.docker.com/engine/install/). If using an NVIDIA GPU, please additionally install `nvidia-container-toolkit` and then run `sudo nvidia-ctk runtime configure --runtime=docker`.
+    - **Windows:** [WSL 2](https://learn.microsoft.com/windows/wsl/install), with either [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) (using the WSL 2 backend, with WSL integration turned on for your distro) or [Docker Engine](https://docs.docker.com/engine/install/) installed inside the WSL distro. Run every command below in the WSL terminal. The GPU (AMD, Intel or NVIDIA) is used through Direct3D 12 and only needs an up-to-date Windows graphics driver. `nvidia-container-toolkit` is not needed.
 
 2. Clone this [Git](https://git-scm.com/) repository (eg using a terminal):
 
@@ -49,15 +50,24 @@ Sample manifests are provided which can be modified to suit your requirements. T
 e.g. to run the scenario 2 sample with two drones, a ROS2 Humble bridge and a viewer window:
 
 ```shell
-./laika-sitl run examples/scenario2_double.json --ros --viewer
+./laika-sitl run manifests/scenario2_double.json --ros --viewer
 ```
+
+##### Windows (WSL 2)
+
+`laika-sitl` detects when Docker runs under WSL 2 and uses the GPU through Direct3D 12 (`--gpu wsl`), whatever its make. The viewer window opens through WSLg, which current versions of WSL include.
+
+Compared with Linux:
+
+- The GPU lidar supports `"raycast_backend": "bvh"`, which the samples use. `"rayquery"` is not available, so it falls back to the CPU.
+- At startup the GPU driver underneath (Mesa's Dozen) warns that it is not a conformant Vulkan implementation. This is expected.
 
 ## ROS Integration
 
 When running the simulator, the `--ros` flag can be added:
 
 ```shell
-./laika-sitl run examples/scenario2_single.json--ros
+./laika-sitl run manifests/scenario2_single.json --ros
 ```
 
 This will start a ROS node publishing data from the simulated drones as well as a MicroXRCE-DDS agent node connected to each drone's simulated PX4 flight controller.

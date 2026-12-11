@@ -6,13 +6,17 @@
 # "viewer_enabled": true; this file only gives the sim a display to open the
 # window on.
 #
-# The window is an X11 one, on Wayland desktops through XWayland. The sim
-# shares the host's network, so it reaches the X server's abstract socket
-# whatever your user id; /tmp/.X11-unix is mounted as well, for servers that
-# only listen there. X shared memory works through compose.yaml's `ipc: host`.
+# The window is an X11 one, on Wayland desktops through XWayland and on Windows
+# through WSLg. The sim shares the host's network, so it reaches the X server's
+# abstract socket whatever your user id; /tmp/.X11-unix is mounted as well, for
+# servers that only listen there. X shared memory works through compose.yaml's
+# `ipc: host`.
 #
 # Variables:
 #   DISPLAY      the X display to open the window on (required)
+#   LAIKA_X11_DIR  the X server's socket directory as the Docker daemon sees
+#                it (/tmp/.X11-unix). Under Docker Desktop on Windows, WSLg's is
+#                /run/desktop/mnt/host/wslg/.X11-unix; laika-sitl sets that.
 #   LAIKA_XAUTH  an X cookie file the sim (uid 1000) can read. laika-sitl
 #                writes one; by hand, somewhere only you can reach:
 #                  mkdir -p -m 700 "$XDG_RUNTIME_DIR/laika-sitl"
@@ -27,7 +31,7 @@ x-viewer: &viewer
     XAUTHORITY: /tmp/.laika.xauth
   volumes:
     - type: bind
-      source: /tmp/.X11-unix
+      source: ${LAIKA_X11_DIR:-/tmp/.X11-unix}
       target: /tmp/.X11-unix
       read_only: true
       bind: {create_host_path: false}
@@ -43,4 +47,6 @@ services:
   sim-dri:
     <<: *viewer
   sim-nvidia:
+    <<: *viewer
+  sim-wsl:
     <<: *viewer

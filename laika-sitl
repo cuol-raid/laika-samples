@@ -8,13 +8,17 @@ set -euo pipefail
 BUNDLE_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 COMPOSE_FILE="$BUNDLE_DIR/compose.yaml"
 VIEWER_FILE="$BUNDLE_DIR/compose.viewer.yaml"
+WSL_FILE="$BUNDLE_DIR/compose.wsl.yaml"
 ASSETS_JSON="$BUNDLE_DIR/assets.json"
 PROJECT=laika-sitl
 SIM_CONTAINER=laika-sim
 PX4_COMMANDER=/opt/laika/libexec/laika/px4/bin/px4-commander
 LICENSE_FILES=(client.crt client.key root.crt)
 # Spelled out: older Compose v2 releases do not take --profile '*'.
-ALL_PROFILES=(--profile cpu --profile dri --profile nvidia --profile ros)
+ALL_PROFILES=(--profile cpu --profile dri --profile nvidia --profile wsl --profile ros)
+# WSLg's X server socket as Docker Desktop's own WSL distro, where its
+# containers run, sees it.
+DESKTOP_WSLG_X11=/run/desktop/mnt/host/wslg/.X11-unix
 
 usage() {
   cat <<EOF
@@ -27,7 +31,8 @@ Usage:
   laika-sitl down                            stop and remove the containers
 
 Options for run:
-  --gpu MODE        auto (default), none, amd, intel or nvidia
+  --gpu MODE        auto (default), none, amd, intel, nvidia or wsl
+                    (wsl: Windows, any GPU; auto picks it under WSL2)
   --assets DIR      assets directory; the manifest's relative paths resolve
                     here (default ./assets, or \$LAIKA_ASSETS_DIR)
   --license DIR     holds client.crt, client.key, root.crt
@@ -218,11 +223,24 @@ check_manifest() {
 prepare_viewer() {
   [[ -n "${DISPLAY:-}" ]] ||
     die "--viewer needs an X display, and DISPLAY is not set" \
-      "(on a Wayland desktop, XWayland provides one)"
-  [[ -d /tmp/.X11-unix ]] ||
-    die "--viewer: there is no /tmp/.X11-unix, so no X server to show the window on"
+      "(on a Wayland desktop, XWayland provides one; on Windows, WSLg does)"
 
   xauth_file=/dev/null
+  x11_dir=/tmp/.X11-unix
+
+  # Docker Desktop's containers run in its own WSL distro, not this one, so the
+  # socket is mounted from where that distro sees it, which is not a path this
+  # shell can check.
+  if [[ "$daemon_wsl" == 1 && "$daemon_desktop" == 1 ]]; then
+    x11_dir="$DESKTOP_WSLG_X11"
+  else
+    [[ -d /tmp/.X11-unix ]] ||
+      die "--viewer: there is no /tmp/.X11-unix, so no X server to show the window on"
+  fi
+
+  # WSLg's X server lets local clients in without a cookie.
+  [[ "$daemon_wsl" == 1 ]] && return 0
+
   local hint
   if [[ "$(id -u)" == 1000 ]]; then
     hint="if the window does not open, run: xhost +SI:localuser:$(id -un)"
@@ -275,9 +293,36 @@ docker_has_nvidia() {
   docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q '"nvidia"'
 }
 
-# Sets profile (cpu, dri or nvidia), and RENDER_GID for dri.
+# Sets daemon_wsl when the Docker daemon runs under WSL2 - Docker Desktop on
+# Windows, or Docker Engine inside a WSL distro - and daemon_desktop when it is
+# Docker Desktop. The daemon's kernel rather than this shell's, since that is
+# where the containers run.
+probe_daemon() {
+  local info
+  info="$(docker info --format '{{.OperatingSystem}}|{{.KernelVersion}}' 2>/dev/null || true)"
+  [[ "${info#*|}" == *[Mm]icrosoft* ]] && daemon_wsl=1
+  [[ "${info%%|*}" == "Docker Desktop" ]] && daemon_desktop=1
+  return 0
+}
+
+# Sets profile (cpu, dri, nvidia or wsl), and RENDER_GID for dri.
 resolve_gpu() {
   local node=""
+  probe_daemon
+
+  # Under WSL2 every GPU, whatever its vendor, is /dev/dxg speaking Direct3D 12
+  # to the Windows driver. nvidia-smi, and on newer WSL a /dev/dri, are there
+  # too, but Vulkan reaches the GPU through neither.
+  if [[ "$daemon_wsl" == 1 ]]; then
+    case "$gpu" in
+      auto) gpu=wsl ;;
+      amd | intel | dri | nvidia)
+        say "under WSL every GPU is reached through Direct3D 12, so --gpu $gpu means --gpu wsl"
+        gpu=wsl
+        ;;
+    esac
+  fi
+
   case "$gpu" in
     auto)
       if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1 &&
@@ -301,7 +346,13 @@ resolve_gpu() {
         warn "Docker has no nvidia runtime; install nvidia-container-toolkit" \
           "and run 'sudo nvidia-ctk runtime configure --runtime=docker'"
       ;;
-    *) die "--gpu: expected auto, none, amd, intel or nvidia, got '$gpu'" ;;
+    wsl)
+      profile=wsl
+      [[ "$daemon_wsl" == 1 ]] ||
+        warn "--gpu wsl: Docker does not seem to be running under WSL2, so it" \
+          "will likely have no /dev/dxg to give the sim"
+      ;;
+    *) die "--gpu: expected auto, none, amd, intel, nvidia or wsl, got '$gpu'" ;;
   esac
 
   case "$profile" in
@@ -310,6 +361,7 @@ resolve_gpu() {
       gpu_desc="AMD/Intel via $node (group $RENDER_GID)"
       ;;
     nvidia) gpu_desc="NVIDIA" ;;
+    wsl) gpu_desc="any GPU, through Direct3D 12 (/dev/dxg, WSL2)" ;;
     cpu)
       gpu_desc="none (software rendering)"
       ;;
@@ -354,10 +406,12 @@ cmd_run() {
   [[ "$profile" == dri ]] && env_vars+=("RENDER_GID=$RENDER_GID")
 
   local compose_files=(-f "$COMPOSE_FILE")
+  # The D3D12 libraries the wsl profile needs; see compose.wsl.yaml.
+  [[ "$profile" == wsl ]] && compose_files+=(-f "$WSL_FILE")
   if [[ "$viewer" == 1 ]]; then
     prepare_viewer
     compose_files+=(-f "$VIEWER_FILE")
-    env_vars+=("DISPLAY=$DISPLAY" "LAIKA_XAUTH=$xauth_file")
+    env_vars+=("DISPLAY=$DISPLAY" "LAIKA_XAUTH=$xauth_file" "LAIKA_X11_DIR=$x11_dir")
   fi
 
   local up=(up --remove-orphans)
@@ -455,6 +509,9 @@ license_dir="${LAIKA_LICENSE_DIR:-./license}"
 ros=0
 viewer=0
 xauth_file=/dev/null
+x11_dir=/tmp/.X11-unix
+daemon_wsl=0
+daemon_desktop=0
 realtime=1
 extra_sim_args=""
 detach=0

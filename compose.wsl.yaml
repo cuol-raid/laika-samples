@@ -1,0 +1,19 @@
+# The wsl profile's GPU libraries, on top of compose.yaml:
+#
+#   docker compose -f compose.yaml -f compose.wsl.yaml --profile wsl up
+#
+# laika-sitl adds this file when Docker runs under WSL2 (Docker Desktop on
+# Windows, or Docker Engine inside a WSL distro). /usr/lib/wsl holds the
+# Direct3D 12 runtime (libd3d12, libdxcore) and the GPU vendor's driver, which
+# the image's Vulkan driver, Mesa's Dozen, loads to reach the GPU through
+# /dev/dxg. It is here rather than in compose.yaml only because a YAML merge
+# cannot add to the volumes the sim services share.
+
+services:
+  sim-wsl:
+    volumes:
+      - type: bind
+        source: /usr/lib/wsl
+        target: /usr/lib/wsl
+        read_only: true
+        bind: {create_host_path: false}

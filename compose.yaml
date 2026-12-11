@@ -7,11 +7,16 @@
 #   cpu     no GPU (software Vulkan; fine for lidar, slow for cameras)
 #   dri     AMD or Intel GPU through /dev/dri
 #   nvidia  NVIDIA GPU (needs nvidia-container-toolkit on the host)
+#   wsl     Windows (Docker Desktop, or Docker Engine inside WSL2): any GPU,
+#           through Direct3D 12. Needs compose.wsl.yaml as well (see there).
 #
 # and optionally `ros` for the ROS 2 side, e.g.
 #
 #   LAIKA_MANIFEST=$PWD/my_scene.json RENDER_GID=$(stat -c %g /dev/dri/renderD128) \
 #     docker compose --profile dri up
+#
+#   LAIKA_MANIFEST=$PWD/my_scene.json \
+#     docker compose -f compose.yaml -f compose.wsl.yaml --profile wsl up
 #
 # For the viewer window, add `-f compose.yaml -f compose.viewer.yaml` (see that
 # file).
@@ -30,7 +35,8 @@
 #
 # Every service uses the host's network: QGroundControl on the host hears PX4
 # on UDP 14550, PX4 finds the XRCE-DDS agent on 127.0.0.1:8888, and ROS 2 on
-# the host sees the whole graph. Linux hosts only.
+# the host sees the whole graph. Linux hosts only, which includes WSL2; under
+# Docker Desktop the host is Docker Desktop's own VM.
 
 x-sim: &sim
   image: ${LAIKA_REGISTRY:-ctr.cfg0-laika.raid.on.pup.net.uk/laika}/runner:${LAIKA_TAG:-0.0.1}
@@ -129,6 +135,17 @@ services:
               count: all
               # display: what the viewer window needs to present on X11.
               capabilities: [gpu, graphics, compute, utility, display]
+
+  # Windows: Docker Desktop, or Docker Engine inside WSL2. There is no render
+  # node there: the GPU is /dev/dxg (world-writable, so no group_add), which
+  # speaks Direct3D 12 to the Windows driver whatever the vendor, and the
+  # image's Vulkan driver for it, Mesa's Dozen, also needs the D3D12 libraries
+  # under /usr/lib/wsl. A YAML merge cannot add to *sim's volumes, so that
+  # mount is in compose.wsl.yaml, which this profile needs alongside.
+  sim-wsl:
+    <<: *sim
+    profiles: [wsl]
+    devices: ["/dev/dxg:/dev/dxg"]
 
   # PX4's uORB topics onto the ROS 2 graph, under each drone's namespace.
   xrce-agent:
