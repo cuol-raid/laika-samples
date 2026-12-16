@@ -39,7 +39,7 @@
 # Docker Desktop the host is Docker Desktop's own VM.
 
 x-sim: &sim
-  image: ${LAIKA_REGISTRY:-ctr.cfg0-laika.raid.on.pup.net.uk/laika}/runner:${LAIKA_TAG:-0.0.1}
+  image: ${LAIKA_REGISTRY:-ctr.cfg0-laika.raid.on.pup.net.uk/laika}/runner:${LAIKA_TAG:-0.0.3}
   # One name whichever profile runs, so `docker exec laika-sim ...` always works.
   container_name: laika-sim
   network_mode: host
@@ -150,7 +150,7 @@ services:
   # PX4's uORB topics onto the ROS 2 graph, under each drone's namespace.
   xrce-agent:
     <<: *ros
-    image: ${LAIKA_REGISTRY:-ctr.cfg0-laika.raid.on.pup.net.uk/laika}/xrce-agent:${LAIKA_TAG:-0.0.1}
+    image: ${LAIKA_REGISTRY:-ctr.cfg0-laika.raid.on.pup.net.uk/laika}/xrce-agent:${LAIKA_TAG:-0.0.3}
     command: ["udp4", "-p", "8888"]
 
   # The sim's lidar, IMU, GPS, ground truth, cameras and /clock as ROS 2
@@ -158,7 +158,7 @@ services:
   # reconnects by itself, so it has no depends_on.
   bridge:
     <<: *ros
-    image: ${LAIKA_REGISTRY:-ctr.cfg0-laika.raid.on.pup.net.uk/laika}/ros:${LAIKA_TAG:-0.0.1}
+    image: ${LAIKA_REGISTRY:-ctr.cfg0-laika.raid.on.pup.net.uk/laika}/ros:${LAIKA_TAG:-0.0.3}
     command: ["ros2", "launch", "laika_ros_bridge", "bridge.launch.py"]
 
 volumes:
