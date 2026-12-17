@@ -13,7 +13,7 @@ To setup the software: (on Linux, or on Windows under WSL 2)
 1. Ensure Docker is installed.
 
     - **Linux:** [Docker Engine](https://docs.docker.com/engine/install/). If using an NVIDIA GPU, please additionally install `nvidia-container-toolkit` and then run `sudo nvidia-ctk runtime configure --runtime=docker`.
-    - **Windows:** [WSL 2](https://learn.microsoft.com/windows/wsl/install), with either [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) (using the WSL 2 backend, with WSL integration turned on for your distro) or [Docker Engine](https://docs.docker.com/engine/install/) installed inside the WSL distro. Run every command below in the WSL terminal. The GPU (AMD, Intel or NVIDIA) is used through Direct3D 12 and only needs an up-to-date Windows graphics driver. `nvidia-container-toolkit` is not needed.
+    - **Windows:** [WSL 2](https://learn.microsoft.com/windows/wsl/install), with either [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) (using the WSL 2 backend, with WSL integration turned on for your distro) or [Docker Engine](https://docs.docker.com/engine/install/) installed inside the WSL distro. Run every command below in the WSL terminal.
 
 2. Clone this [Git](https://git-scm.com/) repository (eg using a terminal):
 
@@ -50,17 +50,16 @@ Sample manifests are provided which can be modified to suit your requirements. T
 e.g. to run the scenario 2 sample with two drones, a ROS2 Humble bridge and a viewer window:
 
 ```shell
-./laika-sitl run manifests/scenario2_double.json --ros --viewer
+./laika-sitl run manifests/scenario3_double.json --ros --viewer
 ```
 
 ##### Windows (WSL 2)
-
-`laika-sitl` detects when Docker runs under WSL 2 and uses the GPU through Direct3D 12 (`--gpu wsl`), whatever its make. The viewer window opens through WSLg, which current versions of WSL include.
 
 Compared with Linux:
 
 - The GPU lidar supports `"raycast_backend": "bvh"`, which the samples use. `"rayquery"` is not available, so it falls back to the CPU.
 - At startup the GPU driver underneath (Mesa's Dozen) warns that it is not a conformant Vulkan implementation. This is expected.
+- To read the ROS 2 topics under Docker Desktop, use `./laika-sitl ros` (see [Reading the topics](#reading-the-topics)). ROS 2 installed in your WSL distro can't reach them there.
 
 ## ROS Integration
 
@@ -93,6 +92,36 @@ The following topics are currently published:
 | `/<ns>/camera_front/image_raw`, `/<ns>/camera_up/image_raw` | `sensor_msgs/Image`, rendered only while subscribed to (best effort) |
 | `/<ns>/camera_*/camera_info` | `sensor_msgs/CameraInfo`, latched |
 | `/<ns>/fmu/out/...`, `/<ns>/fmu/in/...` | `px4_msgs`, PX4's own topics |
+
+### Reading the topics
+
+There are two ways to read the topics.
+
+**`laika-sitl ros`** works everywhere, including Docker Desktop on Windows. It runs ROS 2 Humble in a container on the simulator's graph, so you don't need to install ROS:
+
+```shell
+./laika-sitl ros ros2 topic list
+./laika-sitl ros ros2 topic echo /drone_one/ouster/imu
+./laika-sitl ros ros2 topic hz /drone_one/ouster/points
+./laika-sitl ros                 # a shell
+./laika-sitl ros down            # stop and remove the container
+```
+
+The container starts the first time you use it and then stays running, across simulator runs and `laika-sitl down`, until `laika-sitl ros down`. It includes `px4_msgs`, so PX4's `/fmu/` topics can be echoed too.
+
+Its home directory is `ros-home/`, beside this file. You can choose another with `LAIKA_ROS_HOME`. That directory is kept when the container is removed, so put your own ROS workspace there. Anything installed elsewhere in the container is lost when it is recreated.
+
+**ROS 2 Humble installed on your machine** works on Linux, and on Windows when Docker Engine is installed inside your WSL distro (Humble's packages need Ubuntu 22.04). It does not work under Docker Desktop: Docker Desktop runs the containers in its own VM, whose network and shared memory are separate from your distro's. Under Docker Desktop, use `laika-sitl ros`.
+
+- Run ROS 2 as the same user that ran `laika-sitl`. Otherwise the topics are listed but carry no data.
+- Use the same `ROS_DOMAIN_ID`.
+- To echo PX4's `/fmu/` topics, build [`px4_msgs`](https://github.com/PX4/px4_msgs) (branch `release/1.17`) in your workspace.
+
+```shell
+source /opt/ros/humble/setup.bash
+ros2 topic list
+ros2 topic echo /drone_one/gps/fix
+```
 
 ##### Notes
 

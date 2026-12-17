@@ -31,6 +31,7 @@
 #   ROS_DOMAIN_ID      DDS domain for PX4 and the ROS services (0)
 #   LAIKA_UID, LAIKA_GID  the user the ROS services run as; must be the one
 #                         running ROS 2 on the host (1000:1000)
+#   LAIKA_ROS_HOME     home directory of the ros-shell container (./ros-home)
 #   LAIKA_REGISTRY, LAIKA_TAG   where the images come from
 #
 # Every service uses the host's network: QGroundControl on the host hears PX4
@@ -39,7 +40,7 @@
 # Docker Desktop the host is Docker Desktop's own VM.
 
 x-sim: &sim
-  image: ${LAIKA_REGISTRY:-ctr.cfg0-laika.raid.on.pup.net.uk/laika}/runner:${LAIKA_TAG:-0.0.3}
+  image: ${LAIKA_REGISTRY:-ctr.cfg0-laika.raid.on.pup.net.uk/laika}/runner:${LAIKA_TAG:-0.0.4}
   # One name whichever profile runs, so `docker exec laika-sim ...` always works.
   container_name: laika-sim
   network_mode: host
@@ -150,7 +151,7 @@ services:
   # PX4's uORB topics onto the ROS 2 graph, under each drone's namespace.
   xrce-agent:
     <<: *ros
-    image: ${LAIKA_REGISTRY:-ctr.cfg0-laika.raid.on.pup.net.uk/laika}/xrce-agent:${LAIKA_TAG:-0.0.3}
+    image: ${LAIKA_REGISTRY:-ctr.cfg0-laika.raid.on.pup.net.uk/laika}/xrce-agent:${LAIKA_TAG:-0.0.4}
     command: ["udp4", "-p", "8888"]
 
   # The sim's lidar, IMU, GPS, ground truth, cameras and /clock as ROS 2
@@ -158,8 +159,37 @@ services:
   # reconnects by itself, so it has no depends_on.
   bridge:
     <<: *ros
-    image: ${LAIKA_REGISTRY:-ctr.cfg0-laika.raid.on.pup.net.uk/laika}/ros:${LAIKA_TAG:-0.0.3}
+    image: ${LAIKA_REGISTRY:-ctr.cfg0-laika.raid.on.pup.net.uk/laika}/ros:${LAIKA_TAG:-0.0.4}
     command: ["ros2", "launch", "laika_ros_bridge", "bridge.launch.py"]
+
+  # A ROS 2 Humble shell on the same graph, for reading the topics without
+  # installing ROS, and the only way to read them under Docker Desktop. Docker
+  # Desktop's host network and /dev/shm belong to its own VM, not your WSL
+  # distro, so ROS 2 there gets no data. `laika-sitl ros` starts it in a
+  # compose project of its own (laika-ros), so it outlives the sim and
+  # `laika-sitl down`:
+  #
+  #   docker compose -p laika-ros --profile ros-shell up -d ros-shell
+  #   docker exec -it laika-ros bash
+  #
+  # It is the bridge's image, so it has px4_msgs as well. Its home is a
+  # directory of yours, which outlives the container; create it before the
+  # first start, or Docker makes it root's.
+  ros-shell:
+    <<: *ros
+    profiles: [ros-shell]
+    image: ${LAIKA_REGISTRY:-ctr.cfg0-laika.raid.on.pup.net.uk/laika}/ros:${LAIKA_TAG:-0.0.4}
+    container_name: laika-ros
+    command: ["sleep", "infinity"]
+    restart: unless-stopped
+    environment:
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
+      HOME: /home/laika
+    volumes:
+      - type: bind
+        source: ${LAIKA_ROS_HOME:-./ros-home}
+        target: /home/laika
+        bind: {create_host_path: false}
 
 volumes:
   laika-license:
