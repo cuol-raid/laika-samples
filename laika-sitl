@@ -229,9 +229,8 @@ prepare_viewer() {
   x11_dir=/tmp/.X11-unix
 
   # Docker Desktop's containers run in its own WSL distro, not this one, so the
-  # socket is mounted from where that distro sees it, which is not a path this
-  # shell can check.
-  if [[ "$daemon_wsl" == 1 && "$daemon_desktop" == 1 ]]; then
+  # socket is mounted from where that distro sees it, when that path is there.
+  if [[ "$daemon_wsl" == 1 && "$daemon_desktop" == 1 && -d "$DESKTOP_WSLG_X11" ]]; then
     x11_dir="$DESKTOP_WSLG_X11"
   else
     [[ -d /tmp/.X11-unix ]] ||
