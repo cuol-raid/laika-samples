@@ -13,7 +13,7 @@ To setup the software: (on Linux, or on Windows under WSL 2)
 1. Ensure Docker is installed.
 
     - **Linux:** [Docker Engine](https://docs.docker.com/engine/install/). If using an NVIDIA GPU, please additionally install `nvidia-container-toolkit` and then run `sudo nvidia-ctk runtime configure --runtime=docker`.
-    - **Windows:** [WSL 2](https://learn.microsoft.com/windows/wsl/install), with either [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) (using the WSL 2 backend, with WSL integration turned on for your distro) or [Docker Engine](https://docs.docker.com/engine/install/) installed inside the WSL distro. Run every command below in the WSL terminal. The GPU (AMD, Intel or NVIDIA) is used through Direct3D 12 and only needs an up-to-date Windows graphics driver. `nvidia-container-toolkit` is not needed.
+    - **Windows:** [WSL 2](https://learn.microsoft.com/windows/wsl/install), with either [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) (using the WSL 2 backend, with WSL integration turned on for your distro) or [Docker Engine](https://docs.docker.com/engine/install/) installed inside the WSL distro. Run every command below in the WSL terminal.
 
 2. Clone this [Git](https://git-scm.com/) repository (eg using a terminal):
 
@@ -50,12 +50,10 @@ Sample manifests are provided which can be modified to suit your requirements. T
 e.g. to run the scenario 2 sample with two drones, a ROS2 Humble bridge and a viewer window:
 
 ```shell
-./laika-sitl run manifests/scenario2_double.json --ros --viewer
+./laika-sitl run manifests/scenario3_double.json --ros --viewer
 ```
 
 ##### Windows (WSL 2)
-
-`laika-sitl` detects when Docker runs under WSL 2 and uses the GPU through Direct3D 12 (`--gpu wsl`), whatever its make. The viewer window opens through WSLg, which current versions of WSL include.
 
 Compared with Linux:
 
