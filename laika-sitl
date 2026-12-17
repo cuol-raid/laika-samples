@@ -12,6 +12,10 @@ WSL_FILE="$BUNDLE_DIR/compose.wsl.yaml"
 ASSETS_JSON="$BUNDLE_DIR/assets.json"
 PROJECT=laika-sitl
 SIM_CONTAINER=laika-sim
+# The ros-shell container is a compose project of its own, so that it outlives
+# the sim's (see compose.yaml).
+ROS_PROJECT=laika-ros
+ROS_CONTAINER=laika-ros
 PX4_COMMANDER=/opt/laika/libexec/laika/px4/bin/px4-commander
 LICENSE_FILES=(client.crt client.key root.crt)
 # Spelled out: older Compose v2 releases do not take --profile '*'.
@@ -26,6 +30,11 @@ Usage:
   laika-sitl run <manifest.json> [options]   start the sim and one PX4 per drone
   laika-sitl fetch-assets [--assets DIR]     download the assets the sim needs
   laika-sitl commander <args...>             PX4's commander, e.g. --instance 0 takeoff
+  laika-sitl ros [command...]                a shell, or the command, in a ROS 2 Humble
+                                             container on the sim's graph, e.g.
+                                             ros ros2 topic list; it starts once and
+                                             stays up, home in ./ros-home
+  laika-sitl ros down                        stop and remove that container
   laika-sitl logs [docker compose logs args] the run's output (default: follow)
   laika-sitl pull [--ros]                    fetch newer images
   laika-sitl down                            stop and remove the containers
@@ -46,7 +55,8 @@ Options for run:
   --dry-run         print the docker command instead of running it
 
 Environment: LAIKA_REGISTRY and LAIKA_TAG pick the images, ROS_DOMAIN_ID the
-DDS domain, LAIKA_ASSETS_BASE_URL a mirror for fetch-assets.
+DDS domain, LAIKA_ASSETS_BASE_URL a mirror for fetch-assets, LAIKA_ROS_HOME
+the ros container's home directory.
 EOF
 }
 
@@ -425,7 +435,13 @@ cmd_run() {
   say "assets    $assets_dir"
   say "gpu       $gpu_desc"
   say "speed     $([[ "$realtime" == 1 ]] && echo "real time" || echo "as fast as possible")"
-  [[ "$ros" == 1 ]] && say "ros 2     on, domain ${ROS_DOMAIN_ID:-0}"
+  if [[ "$ros" == 1 ]]; then
+    say "ros 2     on, domain ${ROS_DOMAIN_ID:-0}; read it with 'laika-sitl ros ros2 topic list'"
+    if [[ "$daemon_desktop" == 1 ]]; then
+      say "(under Docker Desktop, ROS 2 installed in this distro cannot reach the" \
+        "containers' topics; 'laika-sitl ros' can)"
+    fi
+  fi
   [[ "$viewer" == 1 ]] && say "viewer    on, display $DISPLAY"
   if [[ "$profile" == cpu ]]; then
     say "(without a GPU, cameras render very slowly; lidar on the cpu backend is fine)"
@@ -460,6 +476,47 @@ cmd_commander() {
   [[ "$(docker inspect -f '{{.State.Running}}' "$SIM_CONTAINER" 2>/dev/null)" == true ]] ||
     die "laika is not running; start it with 'laika-sitl run <manifest.json>'"
   exec docker exec "$SIM_CONTAINER" "$PX4_COMMANDER" "$@"
+}
+
+# Starts the ros-shell container, as you, with its home in a directory of
+# yours: made here first, since Docker would make a missing one root's.
+ros_up() {
+  local home="${LAIKA_ROS_HOME:-$BUNDLE_DIR/ros-home}"
+  mkdir -p "$home"
+  home="$(realpath "$home")"
+  [[ -O "$home" ]] || warn "$home is not yours, so the ROS container may not be able to write to it"
+
+  # So a plain `docker exec -it laika-ros bash` gets ROS too, and a prompt in
+  # place of "I have no name!" (your uid has no name in the image).
+  if [[ ! -e "$home/.bashrc" ]]; then
+    cat >"$home/.bashrc" <<'EOF'
+# Written by laika-sitl on first start; yours to change.
+source /opt/ros/humble/setup.bash
+source /ws/install/setup.bash
+PS1='(laika-ros) \w\$ '
+EOF
+  fi
+
+  say "starting the ROS 2 container ($ROS_CONTAINER, home $home)"
+  env "LAIKA_UID=$(id -u)" "LAIKA_GID=$(id -g)" "LAIKA_ROS_HOME=$home" \
+    docker compose -p "$ROS_PROJECT" -f "$COMPOSE_FILE" --profile ros-shell \
+    up --detach ros-shell
+}
+
+cmd_ros() {
+  need_docker
+  if [[ "${1:-}" == down ]]; then
+    exec docker compose -p "$ROS_PROJECT" -f "$COMPOSE_FILE" --profile ros-shell down
+  fi
+
+  [[ "$(docker inspect -f '{{.State.Running}}' "$ROS_CONTAINER" 2>/dev/null)" == true ]] || ros_up
+
+  local tty=(-i)
+  [[ -t 0 && -t 1 ]] && tty=(-it)
+  [[ $# -gt 0 ]] || set -- bash
+  # The domain is the caller's, not whatever it was when the container started.
+  exec docker exec "${tty[@]}" -e "ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}" \
+    "$ROS_CONTAINER" /laika_ros_entrypoint.sh "$@"
 }
 
 cmd_logs() {
@@ -497,6 +554,7 @@ case "$cmd" in
     exit 0
     ;;
   commander) cmd_commander "$@" ;;
+  ros) cmd_ros "$@" ;;
   logs) cmd_logs "$@" ;;
   run | fetch-assets | pull | down) ;;
   *) die "unknown command '$cmd' (see 'laika-sitl help')" ;;
