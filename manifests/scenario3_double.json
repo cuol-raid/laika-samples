@@ -2,11 +2,11 @@
     "settings": {
         "raycast_backend": "bvh",
         "viewer_enabled": true,
-        "exposure_ev100": 1
+        "exposure_ev100": 6
     },
     "assemblies": [
         {
-            "assembly_path": "asset/environment/scenario_3/scene_0/e10mm.usdz",
+            "assembly_path": "asset/environment/conifer_forest/scene/conifer_forest_100m_day_western_larch_v6_e2mm.scene.2026121701.usdz",
             "origin": [
                 0.0,
                 0.0,
@@ -18,11 +18,24 @@
         {
             "type": "drone",
             "origin": [
-                5.0,
+                10.0,
                 0.5,
                 -5.0
             ],
             "name": "drone_a",
+            "mass_kg": 5.3,
+            "drone_settings": {
+                "gps_rtk_fixed": true
+            }
+        },
+        {
+            "type": "drone",
+            "origin": [
+                10.0,
+                0.5,
+                -10.0
+            ],
+            "name": "drone_b",
             "mass_kg": 5.3,
             "drone_settings": {
                 "gps_rtk_fixed": true

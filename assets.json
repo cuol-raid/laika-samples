@@ -28,6 +28,10 @@
         {
             "path": "asset/environment/conifer_forest/scene/conifer_forest_300m_day_roadside_dense_e10mm.scene.2026120701.usdz",
             "sha256": "5fc03b04237fe4ff6d3170fe755b28396c51f5c11ebb7b88082b9eecdc5d769b"
+        },
+        {
+            "path": "asset/environment/conifer_forest/scene/conifer_forest_100m_day_western_larch_v6_e2mm.scene.2026121701.usdz",
+            "sha256": "62f68f50b0fde985ff102e12413d3a4647bf0767e26a6a2d2fed447f818a00d3"
         }
     ]
 }
